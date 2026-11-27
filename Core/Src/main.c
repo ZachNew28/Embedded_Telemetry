@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include "stdio.h"
 #include "mpu6050.h"
+#include "v2_cpp_bridge.h"
 
 /* USER CODE END Includes */
 
@@ -118,6 +119,29 @@ int main(void)
 		  sizeof(startup_message) - 1,
 		  HAL_MAX_DELAY
   );
+
+  if (V2_CppSelfTest())
+  {
+	  const char msg[] = "V2 C++ integration: PASS\r\n";
+
+	  HAL_UART_Transmit(
+			  &huart2,
+			  (uint8_t *)msg,
+			  sizeof(msg) - 1,
+			  HAL_MAX_DELAY
+	  );
+  }
+  else
+  {
+	  const char msg[] = "V2 C++ integration: FAIL\r\n";
+
+	  HAL_UART_Transmit(
+	  		  &huart2,
+	  		  (uint8_t *)msg,
+	  		  sizeof(msg) - 1,
+	  		  HAL_MAX_DELAY
+	  );
+  }
 
   if (MPU6050_Init(&hi2c1) == HAL_OK)
   {
