@@ -21,12 +21,4 @@ typedef struct
 	float gyro_z_dps;
 } MPU6050_Sample;
 
-HAL_StatusTypeDef MPU6050_Init(I2C_HandleTypeDef *i2c);
-
-HAL_StatusTypeDef MPU6050_Read(
-		I2C_HandleTypeDef *i2c,
-		MPU6050_Sample *sample
-);
-
-
 #endif /* INC_MPU6050_H_ */

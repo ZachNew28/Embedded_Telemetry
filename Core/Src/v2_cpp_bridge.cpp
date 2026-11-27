@@ -6,6 +6,7 @@
  */
 
 #include "v2_cpp_bridge.h"
+#include "mpu6050_cpp.hpp"
 #include <cstdint>
 
 class SensorConverter
@@ -33,4 +34,19 @@ extern "C" bool V2_CppSelfTest(void)
 
 	return (accel > 0.99f && accel < 1.01f &&
 			gyro > 0.99f && gyro < 1.01f);
+}
+
+// One reusable driver instance
+static Mpu6050 imu;
+
+extern "C" HAL_StatusTypeDef V2_MPU_Init(
+		I2C_HandleTypeDef* i2c)
+{
+	return imu.initialize(i2c);
+}
+
+extern "C" HAL_StatusTypeDef V2_MPU_Read(
+		MPU6050_Sample* sample)
+{
+	return imu.readSample(sample);
 }

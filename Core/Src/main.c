@@ -143,7 +143,7 @@ int main(void)
 	  );
   }
 
-  if (MPU6050_Init(&hi2c1) == HAL_OK)
+  if (V2_MPU_Init(&hi2c1) == HAL_OK)
   {
 	  const char msg[] = "MPU-6050 initialization SUCCESS\r\n";
 
@@ -233,7 +233,7 @@ int main(void)
     {
     	last_sample_ms += IMU_SAMPLE_PERIOD_MS;
 
-    	if (MPU6050_Read(&hi2c1, &sample) == HAL_OK)
+    	if (V2_MPU_Read(&sample) == HAL_OK)
     	{
     		sample_count++;
     	}
