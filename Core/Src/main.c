@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -57,6 +58,20 @@ I2C_HandleTypeDef hi2c1;
 
 UART_HandleTypeDef huart2;
 
+/* Definitions for defaultTask */
+osThreadId_t defaultTaskHandle;
+const osThreadAttr_t defaultTask_attributes = {
+  .name = "defaultTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
+/* Definitions for imuTask */
+osThreadId_t imuTaskHandle;
+const osThreadAttr_t imuTask_attributes = {
+  .name = "imuTask",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
 /* USER CODE BEGIN PV */
 
 /* USER CODE END PV */
@@ -66,6 +81,9 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_I2C1_Init(void);
+void StartDefaultTask(void *argument);
+void StartImuTask(void *argument);
+
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -193,6 +211,40 @@ int main(void)
 
   /* USER CODE END 2 */
 
+  /* Init scheduler */
+  osKernelInitialize();
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+  /* add queues, ... */
+  /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of defaultTask */
+  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+
+  /* creation of imuTask */
+  imuTaskHandle = osThreadNew(StartImuTask, NULL, &imuTask_attributes);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* add threads, ... */
+  /* USER CODE END RTOS_THREADS */
+
+  /* USER CODE BEGIN RTOS_EVENTS */
+  /* add events, ... */
+  /* USER CODE END RTOS_EVENTS */
+
   /* Initialize leds */
   BSP_LED_Init(LED2);
 
@@ -205,6 +257,11 @@ int main(void)
   BSP_LED_On(LED2);
 
   /* USER CODE END BSP */
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -473,6 +530,139 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 
 /* USER CODE END 4 */
+
+/* USER CODE BEGIN Header_StartDefaultTask */
+/**
+  * @brief  Function implementing the defaultTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_StartDefaultTask */
+void StartDefaultTask(void *argument)
+{
+  /* USER CODE BEGIN 5 */
+  /* Infinite loop */
+  for(;;)
+  {
+	  HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
+
+	  osDelay(500);
+  }
+  /* USER CODE END 5 */
+}
+
+/* USER CODE BEGIN Header_StartImuTask */
+/**
+* @brief Function implementing the imuTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartImuTask */
+void StartImuTask(void *argument)
+{
+  /* USER CODE BEGIN StartImuTask */
+  const uint32_t sample_period_ticks = 10U;
+
+  MPU6050_Sample sample = {0};
+
+  uint32_t successful_reads = 0;
+  uint32_t i2c_errors = 0;
+  uint32_t missed_deadlines = 0;
+
+  uint32_t next_wake = osKernelGetTickCount();
+  uint32_t last_report = next_wake;
+
+  char report[128];
+
+  // Verify the expected FreeRTOS tick frequency
+  if (osKernelGetTickFreq() != 1000U)
+  {
+	  Error_Handler();
+  }
+
+  for(;;)
+  {
+    // Read one IMU sample using the C++ driver
+	  if (V2_MPU_Read(&sample) == HAL_OK)
+	  {
+		  successful_reads++;
+	  }
+	  else
+	  {
+		  i2c_errors++;
+	  }
+
+	  uint32_t now = osKernelGetTickCount();
+
+	  /*
+	   * Temporary diagnostic report every ~1 second
+	   */
+	  if ((uint32_t)(now - last_report) >= 1000U)
+	  {
+		  int len = snprintf(
+				  report,
+				  sizeof(report),
+				  "IMU TASK: reads=%lu, I2C errors-%lu, "
+				  "missed deadlines=%lu\r\n",
+				  (unsigned long)successful_reads,
+				  (unsigned long)i2c_errors,
+				  (unsigned long)missed_deadlines
+		  );
+
+		  if (len > 0 && (size_t)len < sizeof(report))
+		  {
+			  HAL_UART_Transmit(
+					  &huart2,
+					  (uint8_t *)report,
+					  (uint16_t)len,
+					  100
+			  );
+		  }
+
+		  successful_reads = 0;
+		  i2c_errors = 0;
+		  missed_deadlines = 0;
+
+		  last_report = osKernelGetTickCount();
+	  }
+
+	  /*
+	   * Wait until the next scheduled sample time
+	   */
+	  next_wake += sample_period_ticks;
+
+	  if (osDelayUntil(next_wake) != osOK)
+	  {
+		  // Scheduled release time was missed
+		  // Reset the schedule instead of catching up with multiple immediate sensor reads
+		  missed_deadlines++;
+		  next_wake = osKernelGetTickCount();
+	  }
+  }
+  /* USER CODE END StartImuTask */
+}
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM6 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM6)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief EXTI line detection callbacks
