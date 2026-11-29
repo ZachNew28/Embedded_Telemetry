@@ -25,6 +25,7 @@
 #include "stdio.h"
 #include "mpu6050.h"
 #include "v2_cpp_bridge.h"
+#include "telemetry_protocol.h"
 
 /* USER CODE END Includes */
 
@@ -684,7 +685,9 @@ void StartTelemetryTask(void *argument)
   /* USER CODE BEGIN StartTelemetryTask */
   uint32_t next_wake = osKernelGetTickCount();
 
-  char telemetry_buffer[160];
+  uint32_t sequence = 0;
+
+  uint8_t frame[TELEMETRY_FRAME_SIZE];
 
   for(;;)
   {
@@ -695,54 +698,54 @@ void StartTelemetryTask(void *argument)
     uint8_t sample_valid = 0;
     uint32_t deadline_misses = 0;
     uint32_t health_flags = HEALTH_NO_SAMPLE;
+    uint32_t timestamp_ms = 0;
+    uint8_t snapshot_copied = 0;
 
     /*
-     * Copy the latest IMU data while holding the mutex
+     * Copy IMU data while holding the mutex
      */
-    if (osMutexAcquire(imuMutexHandle, osWaitForever) == osOK)
+    if (osMutexAcquire(imuMutexHandle, 5U) == osOK)
     {
     	snapshot = latest_imu_sample;
 
     	sample_count = imu_sample_count;
     	i2c_errors = imu_i2c_errors;
     	sample_valid = imu_sample_valid;
-
     	deadline_misses = imu_deadline_misses;
     	health_flags = imu_health_flags;
+    	timestamp_ms = imu_last_success_tick;
+
+    	snapshot_copied = 1;
 
     	osMutexRelease(imuMutexHandle);
     }
 
     /*
-     * Format and transmit data
-     * UART belongs to this task
+     * Advance the sequence on every scheduled attempt
+     * Missing numbers can reveal skipped transmissions
      */
-    if (sample_valid)
+    uint32_t current_sequence = sequence++;
+
+    if (snapshot_copied && sample_valid)
     {
-    	int len = snprintf(
-    			telemetry_buffer,
-				sizeof(telemetry_buffer),
-				"%lu,%.3f,%.3f,%.3f,"
-				"%.2f,%.2f,%.2f,"
-				"%lu,%lu,%lu\r\n",
-				(unsigned long)sample_count,
-				snapshot.accel_x_g,
-				snapshot.accel_y_g,
-				snapshot.accel_z_g,
-				snapshot.gyro_x_dps,
-				snapshot.gyro_y_dps,
-				snapshot.gyro_z_dps,
-				(unsigned long)i2c_errors,
-				(unsigned long)deadline_misses,
-				(unsigned long)health_flags
+    	uint16_t frame_length = Telemetry_EncodeFrame(
+    			frame,
+				sizeof(frame),
+				current_sequence,
+				timestamp_ms,
+				sample_count,
+				&snapshot,
+				i2c_errors,
+				deadline_misses,
+				health_flags
     	);
 
-    	if (len > 0 && (size_t)len < sizeof(telemetry_buffer))
+    	if (frame_length == TELEMETRY_FRAME_SIZE)
     	{
     		HAL_UART_Transmit(
     				&huart2,
-					(uint8_t *)telemetry_buffer,
-					(uint16_t)len,
+					frame,
+					frame_length,
 					20
     		);
     	}
