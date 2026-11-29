@@ -40,6 +40,17 @@
 #define LED_PERIOD_MS            500U  // heartbeat
 #define STATS_PERIOD_MS        10000U  // Report every 10 seconds
 
+/*
+ * System health status flags
+ *
+ * 0 = Healthy
+ * Bits can be combined if multiple faults occur
+ */
+#define HEALTH_NO_SAMPLE       (1U << 0)
+#define HEALTH_IMU_STALE       (1U << 1)
+#define HEALTH_I2C_ERROR       (1U << 2)
+#define HEALTH_MISSED_DEADLINE (1U << 3)
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,6 +90,13 @@ const osThreadAttr_t telemetryTask_attributes = {
   .stack_size = 768 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
+/* Definitions for healthTask */
+osThreadId_t healthTaskHandle;
+const osThreadAttr_t healthTask_attributes = {
+  .name = "healthTask",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal,
+};
 /* Definitions for imuMutex */
 osMutexId_t imuMutexHandle;
 const osMutexAttr_t imuMutex_attributes = {
@@ -95,6 +113,14 @@ static uint32_t imu_sample_count = 0;
 static uint32_t imu_i2c_errors = 0;
 static uint8_t imu_sample_valid = 0;
 
+/*
+ * Additional shared health state
+ * Protected by imuMutexHandle
+ */
+static uint32_t imu_last_success_tick = 0;
+static uint32_t imu_deadline_misses = 0;
+static uint32_t imu_health_flags = HEALTH_NO_SAMPLE;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -105,6 +131,7 @@ static void MX_I2C1_Init(void);
 void StartDefaultTask(void *argument);
 void StartImuTask(void *argument);
 void StartTelemetryTask(void *argument);
+void StartHealthTask(void *argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -264,6 +291,9 @@ int main(void)
 
   /* creation of telemetryTask */
   telemetryTaskHandle = osThreadNew(StartTelemetryTask, NULL, &telemetryTask_attributes);
+
+  /* creation of healthTask */
+  healthTaskHandle = osThreadNew(StartHealthTask, NULL, &healthTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -610,6 +640,8 @@ void StartImuTask(void *argument)
 
 			  imu_sample_count++;
 			  imu_sample_valid = 1;
+
+			  imu_last_success_tick = osKernelGetTickCount();
 		  }
 		  else
 		  {
@@ -627,6 +659,13 @@ void StartImuTask(void *argument)
 
 	  if (osDelayUntil(next_wake) != osOK)
 	  {
+		  if (osMutexAcquire(imuMutexHandle, osWaitForever) == osOK)
+		  {
+			  imu_deadline_misses++;
+
+			  osMutexRelease(imuMutexHandle);
+		  }
+
 		  next_wake = osKernelGetTickCount();
 	  }
   }
@@ -654,6 +693,8 @@ void StartTelemetryTask(void *argument)
     uint32_t sample_count = 0;
     uint32_t i2c_errors = 0;
     uint8_t sample_valid = 0;
+    uint32_t deadline_misses = 0;
+    uint32_t health_flags = HEALTH_NO_SAMPLE;
 
     /*
      * Copy the latest IMU data while holding the mutex
@@ -665,6 +706,9 @@ void StartTelemetryTask(void *argument)
     	sample_count = imu_sample_count;
     	i2c_errors = imu_i2c_errors;
     	sample_valid = imu_sample_valid;
+
+    	deadline_misses = imu_deadline_misses;
+    	health_flags = imu_health_flags;
 
     	osMutexRelease(imuMutexHandle);
     }
@@ -678,7 +722,9 @@ void StartTelemetryTask(void *argument)
     	int len = snprintf(
     			telemetry_buffer,
 				sizeof(telemetry_buffer),
-				"%lu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%lu\r\n",
+				"%lu,%.3f,%.3f,%.3f,"
+				"%.2f,%.2f,%.2f,"
+				"%lu,%lu,%lu\r\n",
 				(unsigned long)sample_count,
 				snapshot.accel_x_g,
 				snapshot.accel_y_g,
@@ -686,7 +732,9 @@ void StartTelemetryTask(void *argument)
 				snapshot.gyro_x_dps,
 				snapshot.gyro_y_dps,
 				snapshot.gyro_z_dps,
-				(unsigned long)i2c_errors
+				(unsigned long)i2c_errors,
+				(unsigned long)deadline_misses,
+				(unsigned long)health_flags
     	);
 
     	if (len > 0 && (size_t)len < sizeof(telemetry_buffer))
@@ -709,6 +757,71 @@ void StartTelemetryTask(void *argument)
     }
   }
   /* USER CODE END StartTelemetryTask */
+}
+
+/* USER CODE BEGIN Header_StartHealthTask */
+/**
+* @brief Function implementing the healthTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartHealthTask */
+void StartHealthTask(void *argument)
+{
+  /* USER CODE BEGIN StartHealthTask */
+  uint32_t next_wake = osKernelGetTickCount();
+
+  uint32_t previous_i2c_errors = 0;
+  uint32_t previous_deadline_misses = 0;
+
+  for(;;)
+  {
+	  // Run every 1000 ticks
+	  next_wake += 1000U;
+
+	  if (osDelayUntil(next_wake) != osOK)
+	  {
+		  next_wake = osKernelGetTickCount();
+	  }
+
+	  uint32_t now = osKernelGetTickCount();
+
+	  /*
+	   * Access shared data using existing mutex
+	   * Allow up to 10 ticks to acquire it
+	   */
+	  if (osMutexAcquire(imuMutexHandle, 10U) == osOK)
+	  {
+		  uint32_t flags = 0;
+
+		  if (imu_sample_valid == 0)
+		  {
+			  flags |= HEALTH_NO_SAMPLE;
+		  }
+		  else if ((uint32_t)(now - imu_last_success_tick) > 100U)
+		  {
+			  flags |= HEALTH_IMU_STALE;
+		  }
+
+		  if (imu_i2c_errors != previous_i2c_errors)
+		  {
+			  flags |= HEALTH_I2C_ERROR;
+		  }
+
+		  if (imu_deadline_misses != previous_deadline_misses)
+		  {
+			  flags |= HEALTH_MISSED_DEADLINE;
+		  }
+
+		  previous_i2c_errors = imu_i2c_errors;
+		  previous_deadline_misses = imu_deadline_misses;
+
+		  imu_health_flags = flags;
+
+		  osMutexRelease(imuMutexHandle);
+	  }
+  }
+  /* USER CODE END StartHealthTask */
 }
 
 /**
