@@ -72,7 +72,28 @@ const osThreadAttr_t imuTask_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
+/* Definitions for telemetryTask */
+osThreadId_t telemetryTaskHandle;
+const osThreadAttr_t telemetryTask_attributes = {
+  .name = "telemetryTask",
+  .stack_size = 768 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
+/* Definitions for imuMutex */
+osMutexId_t imuMutexHandle;
+const osMutexAttr_t imuMutex_attributes = {
+  .name = "imuMutex"
+};
 /* USER CODE BEGIN PV */
+/*
+ * Shared IMU state
+ * Protected by imuMutexHandle
+ */
+static MPU6050_Sample latest_imu_sample = {0};
+
+static uint32_t imu_sample_count = 0;
+static uint32_t imu_i2c_errors = 0;
+static uint8_t imu_sample_valid = 0;
 
 /* USER CODE END PV */
 
@@ -83,6 +104,7 @@ static void MX_USART2_UART_Init(void);
 static void MX_I2C1_Init(void);
 void StartDefaultTask(void *argument);
 void StartImuTask(void *argument);
+void StartTelemetryTask(void *argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -213,6 +235,9 @@ int main(void)
 
   /* Init scheduler */
   osKernelInitialize();
+  /* Create the mutex(es) */
+  /* creation of imuMutex */
+  imuMutexHandle = osMutexNew(&imuMutex_attributes);
 
   /* USER CODE BEGIN RTOS_MUTEX */
   /* add mutexes, ... */
@@ -236,6 +261,9 @@ int main(void)
 
   /* creation of imuTask */
   imuTaskHandle = osThreadNew(StartImuTask, NULL, &imuTask_attributes);
+
+  /* creation of telemetryTask */
+  telemetryTaskHandle = osThreadNew(StartTelemetryTask, NULL, &telemetryTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -561,85 +589,126 @@ void StartDefaultTask(void *argument)
 void StartImuTask(void *argument)
 {
   /* USER CODE BEGIN StartImuTask */
-  const uint32_t sample_period_ticks = 10U;
-
-  MPU6050_Sample sample = {0};
-
-  uint32_t successful_reads = 0;
-  uint32_t i2c_errors = 0;
-  uint32_t missed_deadlines = 0;
+  MPU6050_Sample local_sample = {0};
 
   uint32_t next_wake = osKernelGetTickCount();
-  uint32_t last_report = next_wake;
-
-  char report[128];
-
-  // Verify the expected FreeRTOS tick frequency
-  if (osKernelGetTickFreq() != 1000U)
-  {
-	  Error_Handler();
-  }
 
   for(;;)
   {
-    // Read one IMU sample using the C++ driver
-	  if (V2_MPU_Read(&sample) == HAL_OK)
-	  {
-		  successful_reads++;
-	  }
-	  else
-	  {
-		  i2c_errors++;
-	  }
+    /*
+     * Read MPU-6050 at 100 Hz
+     *
+     * Perform I2C communication without holding the mutex
+     */
+	  HAL_StatusTypeDef status = V2_MPU_Read(&local_sample);
 
-	  uint32_t now = osKernelGetTickCount();
-
-	  /*
-	   * Temporary diagnostic report every ~1 second
-	   */
-	  if ((uint32_t)(now - last_report) >= 1000U)
+	  if (osMutexAcquire(imuMutexHandle, osWaitForever) == osOK)
 	  {
-		  int len = snprintf(
-				  report,
-				  sizeof(report),
-				  "IMU TASK: reads=%lu, I2C errors-%lu, "
-				  "missed deadlines=%lu\r\n",
-				  (unsigned long)successful_reads,
-				  (unsigned long)i2c_errors,
-				  (unsigned long)missed_deadlines
-		  );
-
-		  if (len > 0 && (size_t)len < sizeof(report))
+		  if (status == HAL_OK)
 		  {
-			  HAL_UART_Transmit(
-					  &huart2,
-					  (uint8_t *)report,
-					  (uint16_t)len,
-					  100
-			  );
+			  latest_imu_sample = local_sample;
+
+			  imu_sample_count++;
+			  imu_sample_valid = 1;
+		  }
+		  else
+		  {
+			  imu_i2c_errors++;
 		  }
 
-		  successful_reads = 0;
-		  i2c_errors = 0;
-		  missed_deadlines = 0;
-
-		  last_report = osKernelGetTickCount();
+		  osMutexRelease(imuMutexHandle);
 	  }
 
 	  /*
-	   * Wait until the next scheduled sample time
+	   * Schedule next acquisition
+	   * Assumes 1000 Hz kernel tick
 	   */
-	  next_wake += sample_period_ticks;
+	  next_wake += 10U;
 
 	  if (osDelayUntil(next_wake) != osOK)
 	  {
-		  // Scheduled release time was missed
-		  // Reset the schedule instead of catching up with multiple immediate sensor reads
-		  missed_deadlines++;
 		  next_wake = osKernelGetTickCount();
 	  }
   }
   /* USER CODE END StartImuTask */
+}
+
+/* USER CODE BEGIN Header_StartTelemetryTask */
+/**
+* @brief Function implementing the telemetryTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartTelemetryTask */
+void StartTelemetryTask(void *argument)
+{
+  /* USER CODE BEGIN StartTelemetryTask */
+  uint32_t next_wake = osKernelGetTickCount();
+
+  char telemetry_buffer[160];
+
+  for(;;)
+  {
+    MPU6050_Sample snapshot = {0};
+
+    uint32_t sample_count = 0;
+    uint32_t i2c_errors = 0;
+    uint8_t sample_valid = 0;
+
+    /*
+     * Copy the latest IMU data while holding the mutex
+     */
+    if (osMutexAcquire(imuMutexHandle, osWaitForever) == osOK)
+    {
+    	snapshot = latest_imu_sample;
+
+    	sample_count = imu_sample_count;
+    	i2c_errors = imu_i2c_errors;
+    	sample_valid = imu_sample_valid;
+
+    	osMutexRelease(imuMutexHandle);
+    }
+
+    /*
+     * Format and transmit data
+     * UART belongs to this task
+     */
+    if (sample_valid)
+    {
+    	int len = snprintf(
+    			telemetry_buffer,
+				sizeof(telemetry_buffer),
+				"%lu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%lu\r\n",
+				(unsigned long)sample_count,
+				snapshot.accel_x_g,
+				snapshot.accel_y_g,
+				snapshot.accel_z_g,
+				snapshot.gyro_x_dps,
+				snapshot.gyro_y_dps,
+				snapshot.gyro_z_dps,
+				(unsigned long)i2c_errors
+    	);
+
+    	if (len > 0 && (size_t)len < sizeof(telemetry_buffer))
+    	{
+    		HAL_UART_Transmit(
+    				&huart2,
+					(uint8_t *)telemetry_buffer,
+					(uint16_t)len,
+					20
+    		);
+    	}
+    }
+
+    // Transmit at 20 Hz
+    next_wake += 50U;
+
+    if (osDelayUntil(next_wake) != osOK)
+    {
+    	next_wake = osKernelGetTickCount();
+    }
+  }
+  /* USER CODE END StartTelemetryTask */
 }
 
 /**
