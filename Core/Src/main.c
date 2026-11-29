@@ -39,7 +39,7 @@
 #define IMU_SAMPLE_PERIOD_MS      10U  // 100 Hz
 #define TELEMETRY_PERIOD_MS       50U  // 20 Hz
 #define LED_PERIOD_MS            500U  // heartbeat
-#define STATS_PERIOD_MS        10000U  // Report every 10 seconds
+#define HEALTH_PERIOD_MS        1000U  // Report every 1 seconds
 
 /*
  * System health status flags
@@ -177,9 +177,9 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   const char startup_message[] =
-		  "Embedded Telemetry System v0.1\r\n"
+		  "Embedded Telemetry System v2.8.1\r\n"
 		  "STM32F446RE initialized\r\n"
-		  "USART communication OK \r\n";
+		  "USART communication OK\r\n";
 
   HAL_UART_Transmit(
 		  &huart2,
@@ -235,29 +235,6 @@ int main(void)
 
 	  Error_Handler();
   }
-
-  MPU6050_Sample sample = {0};
-
-  // Timing variables
-  uint32_t last_sample_ms = HAL_GetTick();
-  uint32_t last_telemetry_ms = HAL_GetTick();
-  uint32_t last_led_ms = HAL_GetTick();
-
-  uint32_t sample_count = 0;
-
-  char telemetry_buffer[160];
-
-  // Statistics variables
-  uint32_t telemetry_count = 0;
-  uint32_t i2c_error_count = 0;
-
-  uint32_t last_stats_ms = HAL_GetTick();
-
-  uint32_t last_stats_sample_count = 0;
-  uint32_t last_stats_telemetry_count = 0;
-  uint32_t last_stats_i2c_errors = 0;
-
-  char stats_buffer[160];
 
   /* USER CODE END 2 */
 
@@ -324,6 +301,13 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+
+  /*
+   * The scheduler should never return during normal operation
+   * Therefore, an unexpected return will be treated as a fatal system error
+   */
+  Error_Handler();
+
   while (1)
   {
 
@@ -340,114 +324,8 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-    uint32_t now = HAL_GetTick();
-
-    /*
-     * IMU acquisition: 100 Hz
-     */
-    if ((uint32_t)(now - last_sample_ms) >= IMU_SAMPLE_PERIOD_MS)
-    {
-    	last_sample_ms += IMU_SAMPLE_PERIOD_MS;
-
-    	if (V2_MPU_Read(&sample) == HAL_OK)
-    	{
-    		sample_count++;
-    	}
-    	else
-    	{
-    		i2c_error_count++;
-    	}
-    }
-
-    /*
-     * UART telemetry: 20 Hz
-     */
-    if ((uint32_t)(now - last_telemetry_ms) >= TELEMETRY_PERIOD_MS)
-    {
-    	last_telemetry_ms += TELEMETRY_PERIOD_MS;
-
-    	int len = snprintf(
-    			telemetry_buffer,
-    	    	sizeof(telemetry_buffer),
-    	    	"%lu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f\r\n",
-				(unsigned long)sample_count,
-    	    	sample.accel_x_g,
-    	    	sample.accel_y_g,
-				sample.accel_z_g,
-				sample.gyro_x_dps,
-				sample.gyro_y_dps,
-				sample.gyro_z_dps
-    	    );
-
-    	 if (len > 0 && len < sizeof(telemetry_buffer))
-    	 {
-    		 HAL_StatusTypeDef uart_status = HAL_UART_Transmit(
-    				 &huart2,
-					 (uint8_t *)telemetry_buffer,
-					 (uint16_t)len,
-					 20
-    		 );
-
-    		 if (uart_status == HAL_OK)
-    		 {
-    			 telemetry_count++;
-    		 }
-    	 }
-    }
-
-    /*
-     * LED heartbeat: 2 Hz toggle
-     */
-    if ((uint32_t)(now - last_led_ms) >= LED_PERIOD_MS)
-    {
-    	last_led_ms += LED_PERIOD_MS;
-
-    	HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
-    }
-
-    /*
-     * Performance statistics: every 10 seconds
-     */
-    uint32_t elapsed_ms = (uint32_t)(now - last_stats_ms);
-
-    if (elapsed_ms >= STATS_PERIOD_MS)
-    {
-    	// Count activity since previous report
-    	uint32_t imu_samples = sample_count - last_stats_sample_count;
-    	uint32_t uart_messages = telemetry_count - last_stats_telemetry_count;
-    	uint32_t i2c_errors = i2c_error_count - last_stats_i2c_errors;
-
-    	// Convert counts to events per second
-    	float imu_hz = (imu_samples * 1000.0f) / elapsed_ms;
-    	float uart_hz = (uart_messages * 1000.0f) / elapsed_ms;
-
-    	int len = snprintf(
-    			stats_buffer,
-				sizeof(stats_buffer),
-				"# STATS: IMU=%.1f Hz, UART=%.1f Hz, I2C errors=%lu\r\n",
-				imu_hz,
-				uart_hz,
-				(unsigned long)i2c_errors
-    	);
-
-    	if (len > 0 && len < sizeof(stats_buffer))
-    	{
-    		HAL_UART_Transmit(
-    				&huart2,
-					(uint8_t *)stats_buffer,
-					(uint16_t)len,
-					100
-    		);
-    	}
-
-    	last_stats_ms = HAL_GetTick();
-    	last_stats_sample_count = sample_count;
-    	last_stats_telemetry_count = telemetry_count;
-    	last_stats_i2c_errors = i2c_error_count;
-    }
-  }
-
   /* USER CODE END 3 */
+}
 }
 
 /**
@@ -605,7 +483,7 @@ void StartDefaultTask(void *argument)
   {
 	  HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
 
-	  osDelay(500);
+	  osDelay(LED_PERIOD_MS);
   }
   /* USER CODE END 5 */
 }
@@ -656,7 +534,7 @@ void StartImuTask(void *argument)
 	   * Schedule next acquisition
 	   * Assumes 1000 Hz kernel tick
 	   */
-	  next_wake += 10U;
+	  next_wake += IMU_SAMPLE_PERIOD_MS;
 
 	  if (osDelayUntil(next_wake) != osOK)
 	  {
@@ -752,7 +630,7 @@ void StartTelemetryTask(void *argument)
     }
 
     // Transmit at 20 Hz
-    next_wake += 50U;
+    next_wake += TELEMETRY_PERIOD_MS;
 
     if (osDelayUntil(next_wake) != osOK)
     {
@@ -780,7 +658,7 @@ void StartHealthTask(void *argument)
   for(;;)
   {
 	  // Run every 1000 ticks
-	  next_wake += 1000U;
+	  next_wake += HEALTH_PERIOD_MS;
 
 	  if (osDelayUntil(next_wake) != osOK)
 	  {
