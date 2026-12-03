@@ -1,0 +1,9 @@
+# Exclude everything by default
+**
+
+# Include files required for telemetry testing
+!Dockerfile
+!.dockerignore
+!tools/
+!tools/requirements.txt
+!tools/telemetry_receiver.py
