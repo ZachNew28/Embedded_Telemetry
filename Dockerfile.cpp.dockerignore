@@ -1,0 +1,18 @@
+# Exclude everything by default
+**
+
+# Include C++ test configuration
+!Dockerfile.cpp
+!Dockerfile.cpp.dockerignore
+
+# Include required production source files
+!Core/
+!Core/Inc/
+!Core/Inc/telemetry_protocol.h
+!Core/Inc/mpu6050.h
+!Core/Src/
+!Core/Src/telemetry_protocol.cpp
+
+# Include unit tests and stubs
+!tests/
+!tests/**
