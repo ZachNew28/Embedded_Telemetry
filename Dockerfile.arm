@@ -1,0 +1,60 @@
+FROM debian:bookworm-slim AS toolchain
+
+# Install embedded firmware build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-arm-none-eabi \
+    binutils-arm-none-eabi \
+    libnewlib-arm-none-eabi \
+    libstdc++-arm-none-eabi-newlib \
+    cmake \
+    ninja-build \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Verify installed build tools
+RUN arm-none-eabi-gcc --version \
+    && arm-none-eabi-g++ --version \
+    && cmake --version \
+    && ninja --version
+
+# Firmware compilation stage
+FROM toolchain AS firmware-build
+
+COPY CMakeLists.txt .
+COPY cmake/ cmake/
+COPY Core/ Core/
+COPY Drivers/ Drivers/
+COPY Middlewares/ Middlewares/
+COPY STM32F446RETX_FLASH.ld .
+
+# Configure CMake
+RUN --network=none cmake \
+    -S . \
+    -B build/arm-debug \
+    -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+    -DCMAKE_BUILD_TYPE=Debug
+
+# Cross-compile the firmware
+RUN --network=none cmake --build build/arm-debug --parallel
+
+# Collect firmware artifacts
+RUN mkdir -p /artifacts \
+    && cp build/arm-debug/*.elf /artifacts/ \
+    && cp build/arm-debug/*.hex /artifacts/ \
+    && cp build/arm-debug/*.bin /artifacts/ \
+    && cp build/arm-debug/*.map /artifacts/
+
+# Generate firmware verification reports
+RUN arm-none-eabi-size /artifacts/*.elf \
+    > /artifacts/memory-usage.txt \
+    && cat /artifacts/memory-usage.txt
+
+RUN arm-none-eabi-readelf -h /artifacts/*.elf \
+    > /artifacts/elf-header.txt
+
+# Artifact export stage
+FROM scratch AS artifacts
+
+COPY --from=firmware-build /artifacts/ /

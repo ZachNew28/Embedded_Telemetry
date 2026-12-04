@@ -57,3 +57,45 @@ jobs:
         run: |
           docker run --rm --network none \
             stm32-telemetry-cpp-test:1.0
+  firmware-build:
+    name: ARM Firmware Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build STM32 firmware in Docker
+        run: |
+          docker build \
+            --progress=plain \
+            -f Dockerfile.arm \
+            --target artifacts \
+            --output type=local,dest=build/docker-arm .
+
+      - name: Verify firmware artifacts
+        run: |
+          ls -lh build/docker-arm
+
+          for ext in elf hex bin map; do
+            test -s "build/docker-arm/embedded-telemetry-firmware.$ext" || exit 1
+          done
+
+          cat build/docker-arm/memory-usage.txt
+
+          cat build/docker-arm/elf-header.txt
+
+          grep -Eq 'Machine:[[:space:]]+ARM' \
+            build/docker-arm/elf-header.txt
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: stm32-firmware-debug
+          path: build/docker-arm/
+          if-no-files-found: error
+          retention-days: 14
+

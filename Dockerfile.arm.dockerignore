@@ -1,0 +1,26 @@
+# Exclude everything by default
+**
+
+# Include ARM build configuration
+!Dockerfile.arm
+!Dockerfile.arm.dockerignore
+!CMakeLists.txt
+
+# Include CMake toolchain configuration
+!cmake/
+!cmake/**
+
+# Include application firmware
+!Core/
+!Core/**
+
+# Include STM32 HAL, CMSIS and BSP
+!Drivers/
+!Drivers/**
+
+# Include FreeRTOS middleware
+!Middlewares/
+!Middlewares/**
+
+# Include the flash linker script
+!STM32F446RETX_FLASH.ld
