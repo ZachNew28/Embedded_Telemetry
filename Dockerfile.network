@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Install Python dependencies
+COPY tools/requirements.txt .
+RUN python -m pip install --no-cache-dir -r requirements.txt
+
+# Copy telemetry applications
+COPY tools/telemetry_receiver.py .
+COPY tools/telemetry_simulator.py .
+COPY tools/telemetry_ingestion.py .
+
+# Run applications as a non-root user
+USER 10001:10001
+
+CMD ["python", "telemetry_ingestion.py"]

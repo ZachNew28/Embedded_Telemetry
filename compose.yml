@@ -1,0 +1,57 @@
+services:
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile.network
+
+    command:
+      - python
+      - telemetry_ingestion.py
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "5005"
+      - --ready-file
+      - /tmp/telemetry-ready
+
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/telemetry-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 5
+      start_period: 2s
+
+    networks:
+      - telemetry-net
+
+    init: true
+    stop_signal: SIGINT
+
+  simulator:
+    build:
+      context: .
+      dockerfile: Dockerfile.network
+
+    command:
+      - python
+      - telemetry_simulator.py
+      - --host
+      - ingestion
+      - --port
+      - "5005"
+
+    depends_on:
+      ingestion:
+        condition: service_healthy
+
+    networks:
+      - telemetry-net
+
+    init: true
+    stop_signal: SIGINT
+
+networks:
+  telemetry-net:
+    driver: bridge
+    internal: true

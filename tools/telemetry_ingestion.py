@@ -1,10 +1,11 @@
 import argparse
 import socket
+from pathlib import Path
 
 from telemetry_receiver import decode_frame
 
 
-def receive(host, port, count):
+def receive(host, port, count, ready_file=None):
     received = 0
     valid = 0
     invalid = 0
@@ -12,6 +13,9 @@ def receive(host, port, count):
     reordered = 0
 
     previous = None
+
+    if ready_file is not None:
+        ready_file.unlink(missing_ok=True)
 
     with socket.socket(
         socket.AF_INET,
@@ -25,6 +29,9 @@ def receive(host, port, count):
         )
 
         try:
+            if ready_file is not None:
+                ready_file.touch()
+            
             while count == 0 or received < count:
                 data, peer = sock.recvfrom(65535)
 
@@ -69,6 +76,9 @@ def receive(host, port, count):
             pass
 
         finally:
+            if ready_file is not None:
+                ready_file.unlink(missing_ok=True)
+            
             print(
                 f"Received={received} "
                 f"Valid={valid} "
@@ -84,13 +94,14 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5005)
     parser.add_argument("--count", type=int, default=0)
+    parser.add_argument("--ready-file", type=Path, default=None)
 
     args = parser.parse_args()
 
     if args.count < 0:  
         parser.error("Count must be non-negative")
 
-    receive(args.host, args.port, args.count)
+    receive(args.host, args.port, args.count, args.ready_file)
 
 
 if __name__ == "__main__":

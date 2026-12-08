@@ -1,0 +1,10 @@
+**
+
+!Dockerfile.network 
+!Dockerfile.network.dockerignore
+
+!tools/
+!tools/requirements.txt
+!tools/telemetry_receiver.py
+!tools/telemetry_simulator.py
+!tools/telemetry_ingestion.py
